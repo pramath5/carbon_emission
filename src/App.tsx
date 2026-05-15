@@ -18,6 +18,7 @@ import AlertsPanel from './components/AlertsPanel';
 import SustainabilityCard from './components/SustainabilityCard';
 import DeviceHealth from './components/DeviceHealth';
 import { EnergyLineChart, DepartmentBarChart, EfficiencyRadar } from './components/Charts';
+import LiveSensorPanel, { LiveSensorStrip } from './components/LiveSensorPanel';
 
 // Lazy load heavy 3D scene
 import HeroScene from './components/HeroScene';
@@ -33,6 +34,17 @@ import {
   simulateLiveUpdate,
 } from './data';
 
+// ThingSpeak
+import {
+  fetchLatestReading,
+  fetchRecentReadings,
+  formatPower,
+  formatCO2,
+  formatVoltage,
+  formatCurrent,
+} from './thingspeak';
+import type { SensorReading, ConnectionStatus } from './thingspeak';
+
 import type { Room } from './types';
 
 export default function App() {
@@ -46,12 +58,75 @@ export default function App() {
   const [departments] = useState(getDepartmentAnalytics);
   const [tick, setTick] = useState(0);
 
+  // ===== THINGSPEAK STATE =====
+  const [sensorLatest, setSensorLatest] = useState<SensorReading | null>(null);
+  const [sensorHistory, setSensorHistory] = useState<SensorReading[]>([]);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>({
+    connected: false,
+    lastUpdate: null,
+    latency: 0,
+    entryId: 0,
+  });
+
   // Initialize rooms
   useEffect(() => {
     setRooms(generateHospitalRooms());
   }, []);
 
-  // Simulate live data updates
+  // ===== THINGSPEAK: Initial fetch of history =====
+  useEffect(() => {
+    if (isLoading) return;
+    const loadHistory = async () => {
+      const readings = await fetchRecentReadings(100);
+      if (readings.length > 0) {
+        setSensorHistory(readings);
+        const last = readings[readings.length - 1];
+        setSensorLatest(last);
+        setConnectionStatus({
+          connected: true,
+          lastUpdate: last.timestamp,
+          latency: 0,
+          entryId: last.entryId,
+        });
+      }
+    };
+    loadHistory();
+  }, [isLoading]);
+
+  // ===== THINGSPEAK: Poll for latest reading every 16s =====
+  useEffect(() => {
+    if (isLoading) return;
+    const interval = setInterval(async () => {
+      const { reading, latency } = await fetchLatestReading();
+      if (reading) {
+        setSensorLatest(reading);
+        setSensorHistory(prev => {
+          // Avoid duplicates
+          if (prev.length > 0 && prev[prev.length - 1].entryId >= reading.entryId) {
+            return prev;
+          }
+          // Keep last 100 readings
+          const updated = [...prev, reading];
+          return updated.slice(-100);
+        });
+        setConnectionStatus({
+          connected: true,
+          lastUpdate: reading.timestamp,
+          latency,
+          entryId: reading.entryId,
+        });
+      } else {
+        setConnectionStatus(prev => ({
+          ...prev,
+          connected: false,
+          latency: -1,
+        }));
+      }
+    }, 16000); // ThingSpeak free tier: ~15s between updates
+    return () => clearInterval(interval);
+  }, [isLoading]);
+
+  // Simulate live data updates for hospital rooms
   useEffect(() => {
     if (isLoading) return;
     const interval = setInterval(() => {
@@ -77,6 +152,12 @@ export default function App() {
     ? (rooms.reduce((s, r) => s + r.temperature, 0) / rooms.length).toFixed(1)
     : '0';
   const unresolvedAlerts = alerts.filter(a => !a.resolved).length;
+
+  // Live sensor formatted values for stat cards
+  const livePower = sensorLatest ? formatPower(sensorLatest.power) : null;
+  const liveCO2 = sensorLatest ? formatCO2(sensorLatest.co2) : null;
+  const liveVoltage = sensorLatest ? formatVoltage(sensorLatest.voltage) : null;
+  const liveCurrent = sensorLatest ? formatCurrent(sensorLatest.current) : null;
 
   // Page transitions
   const pageTransition = {
@@ -121,6 +202,8 @@ export default function App() {
           <TopBar
             alertCount={unresolvedAlerts}
             onAlertClick={() => setActiveView('alerts')}
+            sensorLatest={sensorLatest}
+            connectionStatus={connectionStatus}
           />
 
           {/* Main Content */}
@@ -153,34 +236,50 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Stat Cards Row */}
+                  {/* ===== LIVE SENSOR STRIP ===== */}
+                  {sensorLatest && (
+                    <div className="mb-4">
+                      <LiveSensorStrip latest={sensorLatest} status={connectionStatus} />
+                    </div>
+                  )}
+
+                  {/* Stat Cards Row — LIVE VALUES from ThingSpeak */}
                   <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
                     <StatCard
-                      title="Total Power"
-                      value={totalPower.toFixed(1)}
-                      unit="kW"
-                      icon={<Zap size={20} className="text-cyan-400" />}
-                      color="#00f0ff"
-                      trend={{ value: -3.2, label: 'vs yesterday' }}
+                      title="Live Voltage"
+                      value={liveVoltage ? liveVoltage.value : '---'}
+                      unit={liveVoltage ? liveVoltage.unit : 'V'}
+                      icon={<Zap size={20} className="text-yellow-400" />}
+                      color="#facc15"
+                      subtitle={connectionStatus.connected ? 'ThingSpeak Live' : 'Disconnected'}
                       delay={0.05}
                     />
                     <StatCard
-                      title="Carbon Emission"
-                      value={totalCarbon.toFixed(1)}
-                      unit="kg/hr"
-                      icon={<Leaf size={20} className="text-green-400" />}
-                      color="#00ff88"
-                      trend={{ value: -5.8, label: 'vs yesterday' }}
+                      title="Live Current"
+                      value={liveCurrent ? liveCurrent.value : '---'}
+                      unit={liveCurrent ? liveCurrent.unit : 'mA'}
+                      icon={<Activity size={20} className="text-cyan-400" />}
+                      color="#00f0ff"
+                      subtitle={connectionStatus.connected ? 'ThingSpeak Live' : 'Disconnected'}
                       delay={0.1}
                     />
                     <StatCard
-                      title="Avg Temperature"
-                      value={avgTemp}
-                      unit="°C"
-                      icon={<Thermometer size={20} className="text-orange-400" />}
-                      color="#ff8800"
-                      trend={{ value: 0.5, label: 'vs baseline' }}
+                      title="Live Power"
+                      value={livePower ? livePower.value : '---'}
+                      unit={livePower ? livePower.unit : 'W'}
+                      icon={<Zap size={20} className="text-purple-400" />}
+                      color="#8b5cf6"
+                      subtitle={connectionStatus.connected ? 'ThingSpeak Live' : 'Disconnected'}
                       delay={0.15}
+                    />
+                    <StatCard
+                      title="Live CO₂"
+                      value={liveCO2 ? liveCO2.value : '---'}
+                      unit={liveCO2 ? liveCO2.unit : 'µg'}
+                      icon={<Leaf size={20} className="text-green-400" />}
+                      color="#00ff88"
+                      subtitle={connectionStatus.connected ? 'ThingSpeak Live' : 'Disconnected'}
+                      delay={0.2}
                     />
                     <StatCard
                       title="Active Devices"
@@ -188,15 +287,6 @@ export default function App() {
                       icon={<Monitor size={20} className="text-purple-400" />}
                       color="#8b5cf6"
                       subtitle="98.2% uptime"
-                      delay={0.2}
-                    />
-                    <StatCard
-                      title="Carbon Target"
-                      value={sustainability.carbonReduction.toFixed(1)}
-                      unit="%"
-                      icon={<TrendingDown size={20} className="text-green-400" />}
-                      color="#22d3ee"
-                      trend={{ value: -2.1, label: 'improving' }}
                       delay={0.25}
                     />
                     <StatCard
@@ -206,6 +296,15 @@ export default function App() {
                       color="#0066ff"
                       subtitle="All operational"
                       delay={0.3}
+                    />
+                  </div>
+
+                  {/* ===== LIVE SENSOR PANEL — Full Width ===== */}
+                  <div className="mb-6">
+                    <LiveSensorPanel
+                      latest={sensorLatest}
+                      history={sensorHistory}
+                      status={connectionStatus}
                     />
                   </div>
 
@@ -238,6 +337,73 @@ export default function App() {
                       <AIInsightsPanel insights={aiInsights.slice(0, 4)} />
                     </div>
                     <AlertsPanel alerts={alerts} />
+                  </div>
+                </motion.div>
+              )}
+
+              {/* ===== LIVE SENSOR VIEW ===== */}
+              {activeView === 'live' && (
+                <motion.div key="live" {...pageTransition}>
+                  <div className="mb-6">
+                    <h2
+                      className="text-xl font-bold tracking-[0.2em] uppercase neon-text mb-1"
+                      style={{ fontFamily: 'var(--font-display)' }}
+                    >
+                      Live Sensor Telemetry
+                    </h2>
+                    <p className="text-xs text-slate-500 tracking-wider">
+                      Real-Time Data from ThingSpeak IoT Sensor — LED Bulb Energy Meter
+                    </p>
+                  </div>
+
+                  <LiveSensorPanel
+                    latest={sensorLatest}
+                    history={sensorHistory}
+                    status={connectionStatus}
+                  />
+
+                  {/* Additional detail cards */}
+                  <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mt-6">
+                    <StatCard
+                      title="Voltage"
+                      value={liveVoltage ? liveVoltage.value : '---'}
+                      unit={liveVoltage ? liveVoltage.unit : 'V'}
+                      icon={<Zap size={18} className="text-yellow-400" />}
+                      color="#facc15"
+                      delay={0.1}
+                    />
+                    <StatCard
+                      title="Current"
+                      value={liveCurrent ? liveCurrent.value : '---'}
+                      unit={liveCurrent ? liveCurrent.unit : 'mA'}
+                      icon={<Activity size={18} className="text-cyan-400" />}
+                      color="#00f0ff"
+                      delay={0.15}
+                    />
+                    <StatCard
+                      title="Power"
+                      value={livePower ? livePower.value : '---'}
+                      unit={livePower ? livePower.unit : 'W'}
+                      icon={<Zap size={18} className="text-purple-400" />}
+                      color="#8b5cf6"
+                      delay={0.2}
+                    />
+                    <StatCard
+                      title="CO₂ Emission"
+                      value={liveCO2 ? liveCO2.value : '---'}
+                      unit={liveCO2 ? liveCO2.unit : 'µg'}
+                      icon={<Leaf size={18} className="text-green-400" />}
+                      color="#00ff88"
+                      delay={0.25}
+                    />
+                    <StatCard
+                      title="Sensor Latency"
+                      value={connectionStatus.latency > 0 ? connectionStatus.latency : '---'}
+                      unit="ms"
+                      icon={<Thermometer size={18} className="text-orange-400" />}
+                      color="#ff8800"
+                      delay={0.3}
+                    />
                   </div>
                 </motion.div>
               )}
@@ -308,6 +474,15 @@ export default function App() {
                     <p className="text-xs text-slate-500 tracking-wider">
                       Comprehensive Power & Emission Analysis
                     </p>
+                  </div>
+
+                  {/* Live Sensor Data at the top */}
+                  <div className="mb-6">
+                    <LiveSensorPanel
+                      latest={sensorLatest}
+                      history={sensorHistory}
+                      status={connectionStatus}
+                    />
                   </div>
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
@@ -407,7 +582,6 @@ export default function App() {
 
 
 
-
               {/* ===== SETTINGS VIEW ===== */}
               {activeView === 'settings' && (
                 <motion.div key="settings" {...pageTransition}>
@@ -425,11 +599,14 @@ export default function App() {
                   <div className="glow-card p-6">
                     <div className="space-y-4">
                       {[
+                        { label: 'ThingSpeak Channel', value: '3383394', desc: 'ENERGY_METER — Live IoT sensor feed' },
+                        { label: 'Sensor Update Rate', value: '~16 seconds', desc: 'ThingSpeak free tier polling interval' },
                         { label: 'Live Data Refresh Rate', value: '3 seconds', desc: 'Frequency of simulated live updates' },
                         { label: 'Emission Thresholds', value: 'Default', desc: 'Green < 5, Yellow < 15, Orange < 30, Red ≥ 30 kg/hr' },
                         { label: 'Analysis Engine', value: 'CarbonTrace v2.4', desc: 'Emission detection and optimization model' },
                         { label: 'Data Retention', value: '90 days', desc: 'Historical data storage period' },
                         { label: 'Alert Notifications', value: 'Enabled', desc: 'Real-time push alerts for critical events' },
+                        { label: 'Sensor Status', value: connectionStatus.connected ? 'Connected' : 'Disconnected', desc: connectionStatus.connected ? `Latency: ${connectionStatus.latency}ms • Entry #${connectionStatus.entryId}` : 'Unable to reach ThingSpeak API' },
                       ].map((setting, i) => (
                         <motion.div
                           key={i}

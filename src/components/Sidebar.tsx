@@ -8,6 +8,7 @@ import {
   Leaf,
   Activity,
   BarChart3,
+  Radio,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -18,6 +19,7 @@ interface SidebarProps {
 
 const navItems = [
   { id: 'dashboard', icon: LayoutDashboard, label: 'Command Center' },
+  { id: 'live', icon: Radio, label: 'Live Sensor' },
   { id: 'hospital', icon: Building2, label: 'Hospital Map' },
   { id: 'analytics', icon: BarChart3, label: 'Analytics' },
   { id: 'ai', icon: Brain, label: 'AI Insights' },
